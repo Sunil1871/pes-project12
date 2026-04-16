@@ -1,4 +1,4 @@
-// commit.c — Commit creation and history traversal
+//commit.c — Commit creation and history traversal
 //
 // Commit object format (stored as text, one field per line):
 //
@@ -94,13 +94,13 @@ int commit_serialize(const Commit *commit, void **data_out, size_t *len_out) {
                   commit->author, commit->timestamp,
                   commit->message);
 
-    *data_out = malloc(n + 1);
-    if (!*data_out) return -1;
-    memcpy(*data_out, buf, n + 1);
-    *len_out = (size_t)n;
-    return 0;
-}
+ *data_out = malloc(n + 1);
+if (!*data_out) return -1;
+memcpy(*data_out, buf, n + 1);
+*len_out = (size_t)n;
 
+return 0;
+}
 // Walk commit history from HEAD to the root.
 int commit_walk(commit_walk_fn callback, void *ctx) {
     ObjectID id;
@@ -192,10 +192,58 @@ int head_update(const ObjectID *new_commit) {
 //   - object_write      : saves the serialized text as OBJ_COMMIT
 //   - head_update       : moves the branch pointer to your new commit
 //
-// Returns 0 on success, -1 on error.
+// Returns 0 on success, -1 on error
 int commit_create(const char *message, ObjectID *commit_id_out) {
-    // TODO: Implement commit creation
-    // (See Lab Appendix for logical steps)
-    (void)message; (void)commit_id_out;
+    Index index;
+
+if (index_load(&index) < 0) return -1;
+
+if (index.count == 0) {
+    printf("Nothing to commit\n");
     return -1;
+}
+
+ObjectID tree_id;
+
+if (tree_from_index(&tree_id) < 0) {
+    printf("Tree creation failed\n");
+    return -1;
+}
+
+    Commit commit;
+    memset(&commit, 0, sizeof(commit));
+
+    commit.tree = tree_id;
+
+    // Parent
+    if (head_read(&commit.parent) == 0)
+        commit.has_parent = 1;
+    else
+        commit.has_parent = 0;
+
+    // Author + time
+    snprintf(commit.author, sizeof(commit.author), "%s", pes_author());
+    commit.timestamp = (uint64_t)time(NULL);
+
+    // Message
+    snprintf(commit.message, sizeof(commit.message), "%s", message);
+
+    void *data = NULL;
+    size_t len = 0;
+
+    // Serialize
+    if (commit_serialize(&commit, &data, &len) < 0) return -1;
+
+    // Write object
+    if (object_write(OBJ_COMMIT, data, len, commit_id_out) < 0) {
+        free(data);
+        return -1;
+    }
+
+    free(data);
+
+    // Update HEAD
+    if (head_update(commit_id_out) < 0) return -1;
+
+    return 0;
 }

@@ -94,9 +94,62 @@ int object_exists(const ObjectID *id) {
 //
 // Returns 0 on success, -1 on error.
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out) {
-    // TODO: Implement
-    (void)type; (void)data; (void)len; (void)id_out;
-    return -1;
+    char header[64];
+    char *full_data;
+    size_t full_len;
+    char path[512];
+    int fd;
+
+    /* Create header like "blob 10\0" */
+    sprintf(header, "%s %zu",
+            type == OBJ_BLOB ? "blob" :
+            type == OBJ_TREE ? "tree" : "commit",
+            len);
+
+    /* Total size = header + '\0' + data */
+    full_len = strlen(header) + 1 + len;
+
+    /* Allocate memory */
+    full_data = malloc(full_len);
+    if (!full_data) return -1;
+
+    /* Copy header + null + data */
+    memcpy(full_data, header, strlen(header) + 1);
+    memcpy(full_data + strlen(header) + 1, data, len);
+
+    /* Compute hash */
+    compute_hash(full_data, full_len, id_out);
+
+    /* Get object file path */
+    object_path(id_out, path, sizeof(path));
+
+    /* Create directory (.pes/objects/xx) */
+    char dir[512];
+    strncpy(dir, path, sizeof(dir));
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        *slash = '\0';
+        mkdir(dir, 0755);
+    }
+
+    /* Open file */
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        free(full_data);
+        return -1;
+    }
+
+    /* Write data */
+    if (write(fd, full_data, full_len) != (ssize_t)full_len) {
+        close(fd);
+        free(full_data);
+        return -1;
+    }
+
+    close(fd);
+    free(full_data);
+
+    return 0;
 }
 
 // Read an object from the store.
@@ -122,7 +175,85 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
 // The caller is responsible for calling free(*data_out).
 // Returns 0 on success, -1 on error (file not found, corrupt, etc.).
 int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out) {
-    // TODO: Implement
-    (void)id; (void)type_out; (void)data_out; (void)len_out;
-    return -1;
+    char path[512];
+    int fd;
+    struct stat st;
+    char *buffer;
+    char *data_start;
+
+    /* Get file path */
+    object_path(id, path, sizeof(path));
+
+    /* Open file */
+    fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+
+    /* Get file size */
+    if (fstat(fd, &st) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    /* Allocate buffer */
+    buffer = malloc(st.st_size);
+    if (!buffer) {
+        close(fd);
+        return -1;
+    }
+
+    /* Read file */
+    if (read(fd, buffer, st.st_size) != st.st_size) {
+        free(buffer);
+        close(fd);
+        return -1;
+    }
+
+    /* Close file AFTER reading */
+    close(fd);
+
+    /* 🔥 INTEGRITY CHECK */
+    ObjectID new_hash;
+    compute_hash(buffer, st.st_size, &new_hash);
+
+    if (memcmp(&new_hash, id, sizeof(ObjectID)) != 0) {
+        free(buffer);
+        return -1;
+    }
+
+    /* Find end of header */
+    data_start = strchr(buffer, '\0');
+    if (!data_start) {
+        free(buffer);
+        return -1;
+    }
+
+    data_start++;
+
+    /* Set output length */
+    *len_out = st.st_size - (data_start - buffer);
+
+    /* Allocate output buffer */
+    *data_out = malloc(*len_out);
+    if (!(*data_out)) {
+        free(buffer);
+        return -1;
+    }
+
+    /* Copy actual data */
+    memcpy(*data_out, data_start, *len_out);
+
+    /* Set object type */
+    if (type_out) {
+        if (strncmp(buffer, "blob", 4) == 0)
+            *type_out = OBJ_BLOB;
+        else if (strncmp(buffer, "tree", 4) == 0)
+            *type_out = OBJ_TREE;
+        else
+            *type_out = OBJ_COMMIT;
+    }
+
+    /* Free temp buffer */
+    free(buffer);
+
+    return 0;
 }
